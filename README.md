@@ -7,13 +7,18 @@ attachable `.tar.zst` + SHA256: logs at every severity, optional
 benchmarks, full system architecture data, with owner-controlled redaction.
 It runs from an installed Omnux system or the live USB, offline.
 
-## Honest state
+## State
 
-This repository contains scaffolding and a spec. It does not yet contain a
-working tool. The normative spec is
-[omnux#2](https://github.com/michaelmonetized/omnux/issues/2); nothing here
-overrides it. No release will claim to work until one has run on real M1/M2/M3
-hardware from the live image.
+`bin/omnux-report` works: on 2026-08-26 it produced a complete, redacted,
+3.5 MB bundle on a real Apple-Silicon Omarchy machine (MacBook Pro 16-inch,
+M1 Pro) and passed the synthetic-sysroot fixture test
+(`test/fixture-test.sh`, 10 checks). The normative feature spec remains
+[omnux#2](https://github.com/michaelmonetized/omnux/issues/2); see
+[docs/SCHEMA.md](docs/SCHEMA.md) for the bundle format.
+
+Not yet done: packaging into the mx-mac live image, glmark2/vulkaninfo
+benchmarks validated on machines that have them installed, and an
+owner-facing release.
 
 ## Planned layout
 

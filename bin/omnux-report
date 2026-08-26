@@ -1,0 +1,140 @@
+#!/bin/bash
+# omnux-report — one-command diagnostics bundle for Omnux on Apple Silicon.
+#
+# Collects logs at every severity, system architecture data, and optional
+# benchmarks into one attachable .tar.zst + SHA256. Runs offline from an
+# installed system or the live USB. Redacts identifying data by default.
+#
+# Usage:
+#   omnux-report [options]
+#
+# Options:
+#   --out DIR          write the bundle here (default: current directory)
+#   --benchmarks LIST  comma list: cpu,storage,glmark,vkcube,all
+#                      (default: cpu,storage; GPU benches are opt-in)
+#   --no-benchmarks    skip all benchmarks
+#   --logs LEVELS      subset of full,error,warning,boot,previous
+#                      (default: error,warning,boot,previous; "full" exports
+#                      every boot and can be enormous)
+#   --adt              include guided ADT-dump instructions in the bundle
+#   --no-redact        keep MACs etc. (you must scrub before sharing)
+#   --yes              skip the consent summary (for scripted runs)
+#   --version          print version
+
+set -euo pipefail
+
+repo_root=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+# shellcheck source=../lib/env.sh
+source "$repo_root/lib/env.sh"
+# shellcheck source=../lib/collect-logs.sh
+source "$repo_root/lib/collect-logs.sh"
+# shellcheck source=../lib/collect-sysinfo.sh
+source "$repo_root/lib/collect-sysinfo.sh"
+# shellcheck source=../lib/bench.sh
+source "$repo_root/lib/bench.sh"
+# shellcheck source=../lib/redact.sh
+source "$repo_root/lib/redact.sh"
+# shellcheck source=../lib/triage.sh
+source "$repo_root/lib/triage.sh"
+# shellcheck source=../lib/adt.sh
+source "$repo_root/lib/adt.sh"
+
+out_dir=$PWD
+benchmarks="cpu,storage"
+log_levels=""
+no_benchmarks=0
+do_adt=0
+redact=1
+assume_yes=0
+
+while (($#)); do
+  case "$1" in
+    --out) out_dir=$2; shift 2 ;;
+    --benchmarks) benchmarks=$2; shift 2 ;;
+    --no-benchmarks) no_benchmarks=1; shift ;;
+    --logs) log_levels=$2; shift 2 ;;
+    --adt) do_adt=1; shift ;;
+    --no-redact) redact=0; shift ;;
+    --yes) assume_yes=1; shift ;;
+    --version) printf 'omnux-report %s\n' "$RPT_VERSION"; exit 0 ;;
+    -h|--help) grep '^#' "$0" | sed -n '2,20s/^# \{0,1\}//p'; exit 0 ;;
+    *) die "unknown option '$1' (see --help)" ;;
+  esac
+done
+[[ $log_levels == "" ]] || export RPT_LOG_LEVELS=$log_levels
+
+(( EUID == 0 )) || say "note: not root; journal and dmesg may be partial"
+
+model=$(machine_model)
+if is_apple_silicon; then
+  say "machine: $model"
+else
+  say "warning: no Apple device tree found; this bundle will note that."
+fi
+
+# --- Consent ------------------------------------------------------------------
+consent_items=("journal + dmesg at every severity" "system architecture data")
+(( no_benchmarks == 1 )) || consent_items+=("benchmarks: $benchmarks")
+(( do_adt == 0 )) || consent_items+=("ADT dump instructions")
+redaction_note="on (MACs scrubbed, secrets never collected)"
+[[ $redact == 1 ]] || redaction_note="OFF (--no-redact)"
+
+say
+say "This bundle will contain:"
+printf '  - %s\n' "${consent_items[@]}" | sed 's/^/  /' >&2
+say "Redaction: $redaction_note"
+if (( assume_yes != 1 )); then
+  read -r -p "Collect now? [y/N] " reply </dev/tty || reply=n
+  [[ $reply == y || $reply == Y ]] || die "aborted by user"
+fi
+
+# --- Collection -----------------------------------------------------------------
+work_dir=$(mktemp -d "${TMPDIR:-/tmp}/omnux-report.XXXXXXXX")
+bundle="$work_dir/bundle"
+mkdir -p "$bundle" "$out_dir"
+export RPT_BUNDLE=$bundle
+RPT_TRIAGE_FILE=$bundle/summary.txt
+
+cleanup() { rm -rf "$work_dir"; }
+trap cleanup EXIT
+
+{
+  printf 'tool: omnux-report %s\n' "$RPT_VERSION"
+  printf 'generated: %s\n' "$(date -Is)"
+  printf 'sysroot: %s\n' "${RPT_SYSROOT:-/}"
+} | collect_write manifest.txt
+
+say "=> collecting: sysinfo"; collect_sysinfo
+say "=> collecting: logs"; collect_logs
+if (( no_benchmarks != 1 )); then say "=> running: benchmarks"; run_benchmarks "$benchmarks"; fi
+if (( do_adt == 1 )); then say "=> writing: ADT instructions"; adt_helper; fi
+
+say "=> capping oversized files"
+cap_large_files
+
+say "=> triage"
+run_triage
+
+if (( redact == 1 )); then
+  say "=> redacting"
+  apply_redaction
+  printf '%s\n' "$REDACT_LOG" | collect_write redaction-count.txt
+fi
+
+# --- Archive ----------------------------------------------------------------------
+name=$(bundle_name)
+have_cmd zstd && ext=zst || ext=gz
+if [[ $ext == zst ]]; then
+  tar --sort=name --mtime='2026-01-01' -cf - -C "$work_dir" bundle |
+    zstd -q -3 -o "$work_dir/$name.tar.$ext"
+else
+  tar --sort=name --mtime='2026-01-01' -czf "$work_dir/$name.tar.$ext" -C "$work_dir" bundle
+fi
+mv "$work_dir/$name.tar.$ext" "$out_dir/"
+( cd "$out_dir" && sha256sum "$name.tar.$ext" >"$name.tar.$ext.sha256" )
+
+say
+cat "$RPT_TRIAGE_FILE" >&2
+say
+say "Bundle: $out_dir/$name.tar.$ext"
+say "Attach both files to your issue. Thank you."
