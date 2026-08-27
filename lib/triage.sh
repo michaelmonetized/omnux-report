@@ -53,6 +53,12 @@ run_triage() {
     triage WARN "audio-safety" "speakersafetyd not running; speaker protection inactive"
   fi
 
+  if [[ -d $(syspath /proc/device-tree) ]] && find "$(syspath /proc/device-tree)" -iname '*sep*' | grep -q .; then
+    triage INFO "sep" "device-tree SEP-related nodes present (see sep/device-tree.txt)"
+  else
+    triage INFO "sep" "no SEP-named device-tree node found (SEP may be reachable via a mailbox index)"
+  fi
+
   if [[ -n $RPT_SYSROOT ]]; then
     triage SKIP "mode" "fixture run: logs and benchmarks not collected"
   fi

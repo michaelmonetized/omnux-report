@@ -20,6 +20,11 @@
 #   --no-redact        keep MACs etc. (you must scrub before sharing)
 #   --yes              skip the consent summary (for scripted runs)
 #   --version          print version
+#
+# The SEP section (sep/) collects device-tree node names, /dev and /sys
+# matches, and module hints that help match hardware/firmware for the
+# TouchID-on-Apple-Silicon research program. It never collects keys,
+# tickets, nonces, or biometric material.
 
 set -euo pipefail
 
@@ -32,6 +37,8 @@ source "$repo_root/lib/collect-logs.sh"
 source "$repo_root/lib/collect-sysinfo.sh"
 # shellcheck source=../lib/bench.sh
 source "$repo_root/lib/bench.sh"
+# shellcheck source=../lib/collect-sep.sh
+source "$repo_root/lib/collect-sep.sh"
 # shellcheck source=../lib/redact.sh
 source "$repo_root/lib/redact.sh"
 # shellcheck source=../lib/triage.sh
@@ -73,7 +80,7 @@ else
 fi
 
 # --- Consent ------------------------------------------------------------------
-consent_items=("journal + dmesg at every severity" "system architecture data")
+consent_items=("journal + dmesg at every severity" "system architecture data" "SEP/TouchID evidence (structure only)")
 (( no_benchmarks == 1 )) || consent_items+=("benchmarks: $benchmarks")
 (( do_adt == 0 )) || consent_items+=("ADT dump instructions")
 redaction_note="on (MACs scrubbed, secrets never collected)"
@@ -106,6 +113,7 @@ trap cleanup EXIT
 
 say "=> collecting: sysinfo"; collect_sysinfo
 say "=> collecting: logs"; collect_logs
+say "=> collecting: sep"; collect_sep
 if (( no_benchmarks != 1 )); then say "=> running: benchmarks"; run_benchmarks "$benchmarks"; fi
 if (( do_adt == 1 )); then say "=> writing: ADT instructions"; adt_helper; fi
 

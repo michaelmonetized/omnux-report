@@ -28,6 +28,11 @@ that keep numbers comparable across machines. Version 1 (tool 0.1.x).
       network.txt                     interfaces with addresses scrubbed
       audio.txt                       ALSA cards, PipeWire info, speaker safety
       gpu-state.txt                   /dev/dri nodes, EGL driver strings
+    sep/                              SEP/TouchID evidence (structure only, no secrets)
+      device-tree.txt                 SEP-related DT nodes: names + reg bytes
+      dev-sys.txt                     /dev, /sys BUS matches (names only)
+      modules.txt                     lsmod + modprobe.d hints re sep/touch
+      firmware.txt                    kernel + model + /chosen names only
     benchmarks/                       only when benchmarks are enabled
       context.txt                     model + kernel + mesa versions
       cpu-openssl.txt                 openssl speed (aes-256-cbc, sha256)
@@ -55,6 +60,10 @@ intact):
 Never collected at all:
 - serial numbers (disk, platform), WiFi/Bluetooth keys, NetworkManager
   secrets, `/etc/machine-id`
+- SEP material: enrollment data, biometric templates, keys, tickets,
+  nonces, AP/SEP nonces, TSS responses, FDR dictionaries. The `sep/`
+  section captures only node names, register addresses, and driver/module
+  presence — nothing that could reproduce security state.
 
 Kept deliberately:
 - filesystem UUIDs/PARTUUIDs (required for fstab/boot debugging)
