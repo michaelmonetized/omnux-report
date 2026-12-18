@@ -10,16 +10,17 @@
 #
 # Options:
 #   --out DIR          write the bundle here (default: current directory)
-#   --benchmarks LIST  comma list: cpu,storage,glmark,vkcube,all
+#   --benchmarks LIST  comma list: cpu,storage,glmark,vkcube,all,none
 #                      (default: cpu,storage; GPU benches are opt-in)
 #   --no-benchmarks    skip all benchmarks
-#   --logs LEVELS      subset of full,error,warning,boot,previous
+#   --logs LEVELS      comma list: full,error,warning,boot,previous
 #                      (default: error,warning,boot,previous; "full" exports
 #                      every boot and can be enormous)
 #   --adt              include guided ADT-dump instructions in the bundle
-#   --no-redact        keep MACs etc. (you must scrub before sharing)
+#   --no-redact        disable pattern redaction (you must scrub before sharing)
 #   --yes              skip the consent summary (for scripted runs)
 #   --version          print version
+#   -h, --help         show this help
 #
 # The SEP section (sep/) collects device-tree node names, /dev and /sys
 # matches, and module hints that help match hardware/firmware for the
@@ -28,7 +29,7 @@
 
 set -euo pipefail
 
-repo_root=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+repo_root=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd -P)
 # shellcheck source=../lib/env.sh
 source "$repo_root/lib/env.sh"
 # shellcheck source=../lib/collect-logs.sh
@@ -54,21 +55,54 @@ do_adt=0
 redact=1
 assume_yes=0
 
+print_help() {
+  awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"
+}
+
 while (($#)); do
   case "$1" in
-    --out) out_dir=$2; shift 2 ;;
-    --benchmarks) benchmarks=$2; shift 2 ;;
+    --out)
+      (( $# >= 2 )) && [[ -n $2 && $2 != -* ]] || die "--out requires a directory path (prefix './' if starting with '-')"
+      out_dir=$2
+      shift 2
+      ;;
+    --out=*)
+      out_dir=${1#--out=}
+      [[ -n $out_dir && $out_dir != -* ]] || die "--out requires a directory path (prefix './' if starting with '-')"
+      shift
+      ;;
+    --benchmarks)
+      (( $# >= 2 )) && [[ -n $2 && $2 != -* ]] || die "--benchmarks requires a comma-separated list"
+      benchmarks=$2
+      shift 2
+      ;;
+    --benchmarks=*)
+      benchmarks=${1#--benchmarks=}
+      [[ -n $benchmarks && $benchmarks != -* ]] || die "--benchmarks requires a comma-separated list"
+      shift
+      ;;
     --no-benchmarks) no_benchmarks=1; shift ;;
-    --logs) log_levels=$2; shift 2 ;;
+    --logs)
+      (( $# >= 2 )) && [[ -n $2 && $2 != -* ]] || die "--logs requires a comma-separated list"
+      log_levels=$2
+      shift 2
+      ;;
+    --logs=*)
+      log_levels=${1#--logs=}
+      [[ -n $log_levels && $log_levels != -* ]] || die "--logs requires a comma-separated list"
+      shift
+      ;;
     --adt) do_adt=1; shift ;;
     --no-redact) redact=0; shift ;;
     --yes) assume_yes=1; shift ;;
     --version) printf 'omnux-report %s\n' "$RPT_VERSION"; exit 0 ;;
-    -h|--help) grep '^#' "$0" | sed -n '2,20s/^# \{0,1\}//p'; exit 0 ;;
+    -h|--help) print_help; exit 0 ;;
     *) die "unknown option '$1' (see --help)" ;;
   esac
 done
+
 [[ $log_levels == "" ]] || export RPT_LOG_LEVELS=$log_levels
+export RPT_REDACT=$redact
 
 (( EUID == 0 )) || say "note: not root; journal and dmesg may be partial"
 
@@ -83,8 +117,8 @@ fi
 consent_items=("journal + dmesg at every severity" "system architecture data" "SEP/TouchID evidence (structure only)")
 (( no_benchmarks == 1 )) || consent_items+=("benchmarks: $benchmarks")
 (( do_adt == 0 )) || consent_items+=("ADT dump instructions")
-redaction_note="on (MACs scrubbed, secrets never collected)"
-[[ $redact == 1 ]] || redaction_note="OFF (--no-redact)"
+redaction_note="on (best-effort pattern redaction: MACs, IPs, emails, serials, machine-id, hostname, key/token secrets; review before sharing)"
+[[ $redact == 1 ]] || redaction_note="OFF (--no-redact; review and scrub before sharing)"
 
 say
 say "This bundle will contain:"
@@ -96,19 +130,46 @@ if (( assume_yes != 1 )); then
 fi
 
 # --- Collection -----------------------------------------------------------------
-work_dir=$(mktemp -d "${TMPDIR:-/tmp}/omnux-report.XXXXXXXX")
-bundle="$work_dir/bundle"
-mkdir -p "$bundle" "$out_dir"
-export RPT_BUNDLE=$bundle
-RPT_TRIAGE_FILE=$bundle/summary.txt
-
-cleanup() { rm -rf "$work_dir"; }
+work_dir=""
+sha_tmp=""
+cleanup_done=0
+cleanup() {
+  local rc=$?
+  if (( cleanup_done == 1 )); then
+    return "$rc"
+  fi
+  cleanup_done=1
+  set +e
+  [[ -n ${sha_tmp:-} && -e $sha_tmp ]] && rm -f -- "$sha_tmp"
+  [[ -n ${work_dir:-} && -d $work_dir ]] && rm -rf -- "$work_dir"
+  return "$rc"
+}
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+old_umask=$(umask)
+umask 077
+work_dir=$(mktemp -d "${TMPDIR:-/tmp}/omnux-report.XXXXXXXX")
+chmod 700 -- "$work_dir"
+bundle="$work_dir/bundle"
+mkdir -p -m 700 -- "$bundle"
+umask "$old_umask"
+
+mkdir -p -- "$out_dir"
+export RPT_WORK_DIR=$work_dir
+export RPT_BUNDLE=$bundle
+export RPT_TRIAGE_FILE=$bundle/summary.txt
 
 {
   printf 'tool: omnux-report %s\n' "$RPT_VERSION"
   printf 'generated: %s\n' "$(date -Is)"
-  printf 'sysroot: %s\n' "${RPT_SYSROOT:-/}"
+  if [[ -n ${RPT_SYSROOT:-} ]]; then
+    printf 'sysroot: fixture\n'
+  else
+    printf 'sysroot: /\n'
+  fi
 } | collect_write manifest.txt
 
 say "=> collecting: sysinfo"; collect_sysinfo
@@ -132,17 +193,36 @@ fi
 # --- Archive ----------------------------------------------------------------------
 name=$(bundle_name)
 have_cmd zstd && ext=zst || ext=gz
+archive_name="$name.tar.$ext"
+
+old_umask=$(umask)
+umask 077
 if [[ $ext == zst ]]; then
-  tar --sort=name --mtime='2026-01-01' -cf - -C "$work_dir" bundle |
-    zstd -q -3 -o "$work_dir/$name.tar.$ext"
+  tar --sort=name --mtime='2026-01-01T00:00:00Z' --owner=0 --group=0 --numeric-owner -cf - -C "$work_dir" bundle |
+    zstd -q -3 -o "$work_dir/$archive_name"
 else
-  tar --sort=name --mtime='2026-01-01' -czf "$work_dir/$name.tar.$ext" -C "$work_dir" bundle
+  tar --sort=name --mtime='2026-01-01T00:00:00Z' --owner=0 --group=0 --numeric-owner -cf - -C "$work_dir" bundle |
+    gzip -n >"$work_dir/$archive_name"
 fi
-mv "$work_dir/$name.tar.$ext" "$out_dir/"
-( cd "$out_dir" && sha256sum "$name.tar.$ext" >"$name.tar.$ext.sha256" )
+chmod 600 -- "$work_dir/$archive_name"
+mv -f -- "$work_dir/$archive_name" "$out_dir/$archive_name"
+chmod 600 -- "$out_dir/$archive_name"
+
+sha_tmp=$(mktemp "$out_dir/.${archive_name}.sha256.XXXXXXXX")
+if ( cd -- "$out_dir" && sha256sum -- "$archive_name" ) >"$sha_tmp"; then
+  chmod 600 -- "$sha_tmp"
+  mv -f -- "$sha_tmp" "$out_dir/$archive_name.sha256"
+  sha_tmp=""
+else
+  rm -f -- "$sha_tmp"
+  sha_tmp=""
+  umask "$old_umask"
+  die "failed to write checksum sidecar"
+fi
+umask "$old_umask"
 
 say
-cat "$RPT_TRIAGE_FILE" >&2
+cat -- "$RPT_TRIAGE_FILE" >&2
 say
-say "Bundle: $out_dir/$name.tar.$ext"
+say "Bundle: $out_dir/$archive_name"
 say "Attach both files to your issue. Thank you."

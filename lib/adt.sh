@@ -4,9 +4,13 @@
 # for that host, pre-filled with this machine's model.
 
 adt_helper() {
-  local model compatible
+  local model compatible compat_path
   model=$(machine_model)
-  compatible=$(tr '\0' ' ' <"$(syspath /proc/device-tree/compatible)" 2>/dev/null)
+  compatible=""
+  compat_path=$(syspath /proc/device-tree/compatible)
+  if [[ -r $compat_path ]]; then
+    compatible=$(tr '\0' ' ' <"$compat_path" 2>/dev/null || true)
+  fi
 
   {
     echo "ADT capture instructions for this machine"

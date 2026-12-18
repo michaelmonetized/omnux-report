@@ -25,7 +25,7 @@ that keep numbers comparable across machines. Version 1 (tool 0.1.x).
       nvme-controllers.txt            controller model+firmware (no serials)
       displays.txt                    connector status, EDID decode, backlight
       typec-usb.txt                   port roles, UDC list, dwc3 role files
-      network.txt                     interfaces with addresses scrubbed
+      network.txt                     interfaces with addresses/SSIDs scrubbed
       audio.txt                       ALSA cards, PipeWire info, speaker safety
       gpu-state.txt                   /dev/dri nodes, EGL driver strings
     sep/                              SEP/TouchID evidence (structure only, no secrets)
@@ -43,23 +43,50 @@ that keep numbers comparable across machines. Version 1 (tool 0.1.x).
     adt/instructions.txt              only with --adt
     skipped/<name>                    one line each: what was not collected and why
 
-Any single file larger than 50 MiB is truncated to its last 50 MiB with a
-TRUNCATED header line, so a pathological journal cannot produce an
-unattachable bundle.
+Any single file larger than 50 MiB (`RPT_MAX_FILE_BYTES`) is truncated to stay
+at or below the cap with a `TRUNCATED:` header line, dropping any partial first
+line so mid-line cuts cannot leave an unkeyed secret exposed before redaction.
 
 ## Redaction rules (default on; `--no-redact` disables)
 
-Scrubbed everywhere, by pattern:
+Redaction is **best-effort pattern-based scrubbing**. Because system logs
+(`journalctl`, `dmesg`) can contain arbitrary application output, WiFi SSIDs,
+or local paths, owners should always inspect a bundle before attaching it to a
+public issue.
+
+Scrubbed across every collected file in the bundle:
 - MAC addresses → `XX:XX:XX:XX:XX:XX`
+- IPv4 / IPv6 addresses → `a.b.c.d` / `v6` (preserving timestamps, PCI/HID IDs,
+  version strings, and C++/Rust `::` symbols)
+- Email addresses → `[REDACTED-EMAIL]` (preserving systemd `@*.service` units,
+  ELF `@*.so` symbols, and device-tree `node@addr` names)
+- Non-generic hostnames and `Host Name:` / `User Name:` / `hostname=` fields →
+  `[REDACTED-HOST]` / `[REDACTED-USER]`
+- Serial numbers, ECIDs, and machine IDs (including `/var/log/journal/<32-hex>`
+  and `/run/log/journal/<32-hex>` paths and `/etc/machine-id` literal values) →
+  `[REDACTED]` / `[REDACTED-MACHINE-ID]`
+- Embedded URL credentials (`://user:pass@`), `Authorization:` /
+  `Proxy-Authorization:` headers, standalone `Bearer` tokens, compound
+  `key=value` / `key: value` secret fields (`psk`, `password`, `passphrase`,
+  `secret`, `token`, `api_key`, `private_key`, etc.), and known credential
+  token prefixes (`sk-ant-`, `sk-`, `ghp_`/`github_pat_`, `phc_`/`phx_`, `re_`,
+  `AKIA...`, JWTs) → `[REDACTED]`
 
-Scrubbed at collection time (never via global regex, to keep log structure
-intact):
+Scrubbed at collection time (unless `--no-redact`):
 - interface addresses in `network.txt` → `a.b.c.d` / `v6`
-- WiFi SSIDs → `[scrubbed]`
+- WiFi SSIDs in `iw dev` → `[scrubbed]`
+- NetworkManager connection list emits `TYPE:STATE:DEVICE` only (connection
+  names / saved SSIDs omitted)
 
-Never collected at all:
-- serial numbers (disk, platform), WiFi/Bluetooth keys, NetworkManager
-  secrets, `/etc/machine-id`
+Archive hygiene:
+- Tarballs use normalized numeric ownership (`--owner=0 --group=0 --numeric-owner`)
+  and UTC mtime (`2026-01-01T00:00:00Z`) so local usernames/groups are not
+  embedded in archive headers. Output archives and `.sha256` sidecars are written
+  with `0600` permissions.
+
+Never collected directly:
+- Disk/platform serial sysfs attributes, WiFi/Bluetooth key files,
+  NetworkManager secret files, `/etc/machine-id` contents
 - SEP material: enrollment data, biometric templates, keys, tickets,
   nonces, AP/SEP nonces, TSS responses, FDR dictionaries. The `sep/`
   section captures only node names, register addresses, and driver/module
@@ -67,11 +94,11 @@ Never collected at all:
 
 Kept deliberately:
 - filesystem UUIDs/PARTUUIDs (required for fstab/boot debugging)
-- hostname and usernames (owners may edit bundles before attaching)
+- SoC `chip-id` / `chip-revision` and device-tree `reg` addresses
 
 The prose-safety rule: secret scrubbing matches only `key=value` /
-`key:value` forms. Journal sentences like "Forward Password Requests to
-Wall" pass through untouched.
+`key:value` forms (and explicit headers/known token prefixes). Journal
+sentences like "Forward Password Requests to Wall" pass through untouched.
 
 ## Triage vocabulary
 
