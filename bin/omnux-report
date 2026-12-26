@@ -199,7 +199,7 @@ old_umask=$(umask)
 umask 077
 if [[ $ext == zst ]]; then
   tar --sort=name --mtime='2026-01-01T00:00:00Z' --owner=0 --group=0 --numeric-owner -cf - -C "$work_dir" bundle |
-    zstd -q -3 -o "$work_dir/$archive_name"
+    zstd -q -T0 -3 -o "$work_dir/$archive_name"
 else
   tar --sort=name --mtime='2026-01-01T00:00:00Z' --owner=0 --group=0 --numeric-owner -cf - -C "$work_dir" bundle |
     gzip -n >"$work_dir/$archive_name"
