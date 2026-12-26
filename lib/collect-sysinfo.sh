@@ -98,10 +98,8 @@ collect_sysinfo() {
     os_rel=$(syspath /etc/os-release)
     [[ -r $os_rel ]] && cat -- "$os_rel" 2>/dev/null || true
     echo
-    if (( is_fixture == 0 )); then
-      for pkg in linux-asahi m1n1 uboot-asahi asahi-scripts mesa; do
-        if have_cmd pacman; then pacman -Q "$pkg" 2>/dev/null || true; fi
-      done
+    if (( is_fixture == 0 )) && have_cmd pacman; then
+      pacman -Q linux-asahi m1n1 uboot-asahi asahi-scripts mesa 2>/dev/null || true
     fi
     echo
     omarchy_rel=$(syspath /var/lib/omarchy/asahi-quattro-release)
