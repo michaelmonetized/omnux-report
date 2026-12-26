@@ -182,6 +182,7 @@ apply_redaction() {
 
       # 1. URL embedded credentials: ://user:pass@
       function scrub_url_creds(line,   out, rest) {
+        if (index(line, "://") == 0) return line
         out = ""; rest = line
         while (match(rest, /:\/\/[^\/@[:space:]:]+:[^\/@[:space:]]+@/)) {
           out = out substr(rest, 1, RSTART - 1) "://[REDACTED]@"
@@ -192,33 +193,36 @@ apply_redaction() {
       }
 
       # 2. Authorization / Proxy-Authorization headers and standalone Bearer tokens
-      function scrub_auth(line,   out, rest, ms, ml, m, mlow, pre_end, pc, nc, val) {
-        out = ""; rest = line
-        while (match(tolower(rest), /(proxy-)?authorization[[:space:]]*:[[:space:]]*(bearer|basic|token)[[:space:]]+[a-z0-9._~+\/=-]+/)) {
-          ms = RSTART; ml = RLENGTH
-          pc = prev_ch(out, rest, ms)
-          if (pc ~ /[A-Za-z0-9_-]/) {
-            out = out substr(rest, 1, ms)
-            rest = substr(rest, ms + 1)
-            continue
-          }
-          m = substr(rest, ms, ml)
-          mlow = tolower(m)
-          match(mlow, /^(proxy-)?authorization[[:space:]]*:[[:space:]]*(bearer|basic|token)[[:space:]]+/)
-          pre_end = RLENGTH
-          val = substr(m, pre_end + 1)
-          if (val == "[REDACTED]") {
-            out = out substr(rest, 1, ms + ml - 1)
+      function scrub_auth(line, low,   out, rest, ms, ml, m, mlow, pre_end, pc, nc, val) {
+        if (index(low, "authorization") > 0) {
+          out = ""; rest = line
+          while (match(tolower(rest), /(proxy-)?authorization[[:space:]]*:[[:space:]]*(bearer|basic|token)[[:space:]]+[a-z0-9._~+\/=-]+/)) {
+            ms = RSTART; ml = RLENGTH
+            pc = prev_ch(out, rest, ms)
+            if (pc ~ /[A-Za-z0-9_-]/) {
+              out = out substr(rest, 1, ms)
+              rest = substr(rest, ms + 1)
+              continue
+            }
+            m = substr(rest, ms, ml)
+            mlow = tolower(m)
+            match(mlow, /^(proxy-)?authorization[[:space:]]*:[[:space:]]*(bearer|basic|token)[[:space:]]+/)
+            pre_end = RLENGTH
+            val = substr(m, pre_end + 1)
+            if (val == "[REDACTED]") {
+              out = out substr(rest, 1, ms + ml - 1)
+              rest = substr(rest, ms + ml)
+              continue
+            }
+            out = out substr(rest, 1, ms - 1) substr(m, 1, pre_end) "[REDACTED]"
             rest = substr(rest, ms + ml)
-            continue
+            total++
           }
-          out = out substr(rest, 1, ms - 1) substr(m, 1, pre_end) "[REDACTED]"
-          rest = substr(rest, ms + ml)
-          total++
+          line = out rest
         }
-        line = out rest
 
         # Standalone Bearer <token>=16+ chars (preserves "Bearer of bad news")
+        if (index(low, "bearer") == 0) return line
         out = ""; rest = line
         while (match(tolower(rest), /bearer[[:space:]]+[a-z0-9._~+\/=-]{16,}/)) {
           ms = RSTART; ml = RLENGTH
@@ -240,7 +244,8 @@ apply_redaction() {
       }
 
       # 3. EDID / dmesg to-EOL serial headers
-      function scrub_serial_eol(line,   out, rest, ms, ml, pc, m, tail) {
+      function scrub_serial_eol(line, low,   out, rest, ms, ml, pc, m, tail) {
+        if (index(line, ":") == 0 || index(low, "serial") == 0) return line
         out = ""; rest = line
         if (match(tolower(rest), /((display[[:space:]]+product[[:space:]]+)?serial[[:space:]]+number|serialnumber)[[:space:]]*:[[:space:]]*/)) {
           ms = RSTART; ml = RLENGTH
@@ -259,6 +264,7 @@ apply_redaction() {
 
       # 4. Journal machine-id paths: /var/log/journal/<32-hex> or /run/log/journal/<32-hex>
       function scrub_journal_mid(line,   out, rest, ms, ml, m, pre, nc) {
+        if (index(line, "/log/journal/") == 0) return line
         out = ""; rest = line
         while (match(rest, /(\/var\/log\/journal\/|\/run\/log\/journal\/)[0-9A-Fa-f]{32}/)) {
           ms = RSTART; ml = RLENGTH
@@ -278,7 +284,8 @@ apply_redaction() {
       }
 
       # 5. Structured Host Name / User Name / hostname lines (e.g. pactl info)
-      function scrub_host_user_kv(line,   out, rest, ms, ml, pc, m, mlow, pre_end, val, repl) {
+      function scrub_host_user_kv(line, low,   out, rest, ms, ml, pc, m, mlow, pre_end, val, repl) {
+        if ((index(line, ":") == 0 && index(line, "=") == 0) || (index(low, "host") == 0 && index(low, "user") == 0)) return line
         out = ""; rest = line
         while (match(tolower(rest), /(host name|user name|hostname)[[:space:]]*[:=][[:space:]]*("[^"]*"|\047[^\047]*\047|[^[:space:],;}"\047]+)/)) {
           ms = RSTART; ml = RLENGTH
@@ -307,34 +314,38 @@ apply_redaction() {
       }
 
       # 6. Key=value / key:value secrets (compound names allowed) & serial/machine-id/ecid (strict boundary)
-      function scrub_kv(line,   out, rest, ms, ml, pc, m, mlow, pre_end, val) {
+      function scrub_kv(line, low,   out, rest, ms, ml, pc, m, mlow, pre_end, val) {
+        if (index(line, ":") == 0 && index(line, "=") == 0) return line
         # 6a. Secret stems (allow compound prefix like db_password=, wifi_psk=, X-Api-Key:)
-        out = ""; rest = line
-        while (match(tolower(rest), /[a-z0-9_.-]*(psk|password|passwd|passphrase|secret|token|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|wpa_passphrase)["\047]?[[:space:]]*[:=][[:space:]]*("[^"]*"|\047[^\047]*\047|[^[:space:],;}"\047]+)/)) {
-          ms = RSTART; ml = RLENGTH
-          pc = prev_ch(out, rest, ms)
-          if (pc ~ /[A-Za-z0-9_.-]/) {
-            out = out substr(rest, 1, ms)
-            rest = substr(rest, ms + 1)
-            continue
-          }
-          m = substr(rest, ms, ml)
-          mlow = tolower(m)
-          match(mlow, /^[a-z0-9_.-]*(psk|password|passwd|passphrase|secret|token|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|wpa_passphrase)["\047]?[[:space:]]*[:=][[:space:]]*/)
-          pre_end = RLENGTH
-          val = substr(m, pre_end + 1)
-          if (val == "[REDACTED]" || val == "\"[REDACTED]\"" || val == "\047[REDACTED]\047") {
-            out = out substr(rest, 1, ms + ml - 1)
+        if (index(low, "pass") > 0 || index(low, "psk") > 0 || index(low, "secret") > 0 || index(low, "token") > 0 || index(low, "key") > 0) {
+          out = ""; rest = line
+          while (match(tolower(rest), /[a-z0-9_.-]*(psk|password|passwd|passphrase|secret|token|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|wpa_passphrase)["\047]?[[:space:]]*[:=][[:space:]]*("[^"]*"|\047[^\047]*\047|[^[:space:],;}"\047]+)/)) {
+            ms = RSTART; ml = RLENGTH
+            pc = prev_ch(out, rest, ms)
+            if (pc ~ /[A-Za-z0-9_.-]/) {
+              out = out substr(rest, 1, ms)
+              rest = substr(rest, ms + 1)
+              continue
+            }
+            m = substr(rest, ms, ml)
+            mlow = tolower(m)
+            match(mlow, /^[a-z0-9_.-]*(psk|password|passwd|passphrase|secret|token|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|wpa_passphrase)["\047]?[[:space:]]*[:=][[:space:]]*/)
+            pre_end = RLENGTH
+            val = substr(m, pre_end + 1)
+            if (val == "[REDACTED]" || val == "\"[REDACTED]\"" || val == "\047[REDACTED]\047") {
+              out = out substr(rest, 1, ms + ml - 1)
+              rest = substr(rest, ms + ml)
+              continue
+            }
+            out = out substr(rest, 1, ms - 1) substr(m, 1, pre_end) "[REDACTED]"
             rest = substr(rest, ms + ml)
-            continue
+            total++
           }
-          out = out substr(rest, 1, ms - 1) substr(m, 1, pre_end) "[REDACTED]"
-          rest = substr(rest, ms + ml)
-          total++
+          line = out rest
         }
-        line = out rest
 
         # 6b. Serial / machine-id / unique-chip-id / ecid (strict left boundary; keeps chip-id: intact)
+        if (index(low, "serial") == 0 && index(low, "machine") == 0 && index(low, "chip") == 0 && index(low, "ecid") == 0) return line
         out = ""; rest = line
         while (match(tolower(rest), /(serial[_-]?number|serial[_-]?no|serial|machine[_ -]?id|unique[_-]?chip[_-]?id|ecid)["\047]?[[:space:]]*[:=][[:space:]]*("[^"]*"|\047[^\047]*\047|[^[:space:],;}"\047]+)/)) {
           ms = RSTART; ml = RLENGTH
@@ -363,6 +374,7 @@ apply_redaction() {
 
       # 7. Known credential prefixes & JWTs (strict left boundary; preserves kernel phc_* / re_*)
       function scrub_tokens(line,   out, rest, pc, nc) {
+        if (index(line, "sk-") == 0 && index(line, "gh") == 0 && index(line, "github_pat_") == 0 && index(line, "ph") == 0 && index(line, "re_") == 0 && index(line, "AKIA") == 0 && index(line, "eyJ") == 0) return line
         out = ""; rest = line
         while (match(rest, /(sk-ant-[A-Za-z0-9_-]{8,}|sk-(proj-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|ph[cx]_[A-Za-z0-9]{20,}|re_[A-Za-z0-9_]{24,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(\.[A-Za-z0-9_-]{10,})?)/)) {
           pc = prev_ch(out, rest, RSTART)
@@ -380,27 +392,32 @@ apply_redaction() {
       }
 
       # 8. Exact literal machine-id (only when loaded from sysroot /etc/machine-id)
-      function scrub_mid_literal(line,   out, rest, pos, pc, nc, mlen) {
-        if (mid_lit == "") return line
+      function scrub_mid_literal(line, low,   out, rest, rest_low, pos, pc, nc, mlen) {
+        if (mid_lit == "" || index(low, mid_lit) == 0) return line
         mlen = length(mid_lit)
-        out = ""; rest = line
-        while ((pos = index(tolower(rest), mid_lit)) > 0) {
+        out = ""; rest = line; rest_low = tolower(line)
+        while ((pos = index(rest_low, mid_lit)) > 0) {
           pc = prev_ch(out, rest, pos)
           nc = next_ch(rest, pos, mlen)
           if (pc ~ /[0-9A-Fa-f]/ || nc ~ /[0-9A-Fa-f]/) {
             out = out substr(rest, 1, pos)
             rest = substr(rest, pos + 1)
+            rest_low = substr(rest_low, pos + 1)
             continue
           }
           out = out substr(rest, 1, pos - 1) "[REDACTED-MACHINE-ID]"
           rest = substr(rest, pos + mlen)
+          rest_low = substr(rest_low, pos + mlen)
           total++
         }
         return out rest
       }
 
       # 9. IPv6 (full 8-group and ::-compressed; preserves HH:MM:SS, PCI, HID, std::bad_alloc, MACs)
-      function scrub_ip6(line,   out, rest, pc, nc, tok) {
+      function scrub_ip6(line,   out, rest, pc, nc, tok, has_cc, dot_pos) {
+        if (index(line, ":") == 0) return line
+        has_cc = (index(line, "::") > 0)
+        if (!has_cc && line !~ /[0-9A-Fa-f]+:[0-9A-Fa-f]+:[0-9A-Fa-f]+:[0-9A-Fa-f]+:[0-9A-Fa-f]+:[0-9A-Fa-f]+:/) return line
         out = ""; rest = line
         while (match(rest, /[0-9A-Fa-f]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*(%[A-Za-z0-9._-]+)?(\/[0-9]{1,3})?/)) {
           pc = prev_ch(out, rest, RSTART)
@@ -416,8 +433,14 @@ apply_redaction() {
             rest = substr(rest, RSTART + RLENGTH)
             total++
           } else {
-            out = out substr(rest, 1, RSTART)
-            rest = substr(rest, RSTART + 1)
+            dot_pos = index(tok, ".")
+            if (dot_pos == 0 || index(substr(tok, dot_pos), ":") == 0) {
+              out = out substr(rest, 1, RSTART + RLENGTH - 1)
+              rest = substr(rest, RSTART + RLENGTH)
+            } else {
+              out = out substr(rest, 1, RSTART)
+              rest = substr(rest, RSTART + 1)
+            }
           }
         }
         return out rest
@@ -425,8 +448,9 @@ apply_redaction() {
 
       # 10. MAC addresses (6 colon-separated hex octets, bounded against adjacent hex/colon)
       function scrub_mac(line,   out, rest, pc, nc) {
+        if (index(line, ":") == 0) return line
         out = ""; rest = line
-        while (match(rest, /([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/)) {
+        while (match(rest, /[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]/)) {
           pc = prev_ch(out, rest, RSTART)
           nc = next_ch(rest, RSTART, RLENGTH)
           if (pc ~ /[0-9A-Fa-f:]/ || nc ~ /[0-9A-Fa-f:]/) {
@@ -443,6 +467,7 @@ apply_redaction() {
 
       # 11. IPv4 addresses (0..255 octets + optional /0..32 CIDR; preserves v1.2.3.4, 1.2.3.4.5, iBoot-...)
       function scrub_ip4(line,   out, rest, pc, nc, tok) {
+        if (index(line, ".") == 0) return line
         out = ""; rest = line
         while (match(rest, /[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(\/[0-9]{1,2})?/)) {
           pc = prev_ch(out, rest, RSTART)
@@ -467,6 +492,7 @@ apply_redaction() {
 
       # 12. Email addresses (preserves systemd @*.service units, ELF @*.so symbols, DT node@addr)
       function scrub_email(line,   out, rest, pc, nc, tok, tlow) {
+        if (index(line, "@") == 0) return line
         out = ""; rest = line
         while (match(rest, /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/)) {
           pc = prev_ch(out, rest, RSTART)
@@ -496,20 +522,22 @@ apply_redaction() {
       }
 
       # 13. Literal hostname match (case-insensitive, token-bounded, zero regex escaping hazards)
-      function scrub_literal_host(line, target,   out, rest, pos, pc, nc, tlen) {
-        if (target == "") return line
+      function scrub_literal_host(line, low, target,   out, rest, rest_low, pos, pc, nc, tlen) {
+        if (target == "" || index(low, target) == 0) return line
         tlen = length(target)
-        out = ""; rest = line
-        while ((pos = index(tolower(rest), target)) > 0) {
+        out = ""; rest = line; rest_low = tolower(line)
+        while ((pos = index(rest_low, target)) > 0) {
           pc = prev_ch(out, rest, pos)
           nc = next_ch(rest, pos, tlen)
           if (pc ~ /[A-Za-z0-9_-]/ || nc ~ /[A-Za-z0-9_-]/) {
             out = out substr(rest, 1, pos)
             rest = substr(rest, pos + 1)
+            rest_low = substr(rest_low, pos + 1)
             continue
           }
           out = out substr(rest, 1, pos - 1) "[REDACTED-HOST]"
           rest = substr(rest, pos + tlen)
+          rest_low = substr(rest_low, pos + tlen)
           total++
         }
         return out rest
@@ -517,20 +545,21 @@ apply_redaction() {
 
       {
         line = $0
+        low = tolower(line)
         line = scrub_url_creds(line)
-        line = scrub_auth(line)
-        line = scrub_serial_eol(line)
+        line = scrub_auth(line, low)
+        line = scrub_serial_eol(line, low)
         line = scrub_journal_mid(line)
-        line = scrub_host_user_kv(line)
-        line = scrub_kv(line)
+        line = scrub_host_user_kv(line, low)
+        line = scrub_kv(line, low)
         line = scrub_tokens(line)
-        line = scrub_mid_literal(line)
+        line = scrub_mid_literal(line, low)
         line = scrub_ip6(line)
         line = scrub_mac(line)
         line = scrub_ip4(line)
         line = scrub_email(line)
-        line = scrub_literal_host(line, host_full)
-        line = scrub_literal_host(line, host_short)
+        line = scrub_literal_host(line, low, host_full)
+        line = scrub_literal_host(line, low, host_short)
         print line
       }
 
